@@ -7,7 +7,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-java@v6.3.0'
         - 'actions/upload-artifact@v7.0.2'
-        - 'subosito/flutter-action@v2.23.0'
+        - 'subosito/flutter-action@v2.24.0'
     '.github/workflows/pr.yml':
         - 'dependabot/fetch-metadata@v3.1.0'
         - 'samspills/assign-pr-to-author@v1.0.2'
@@ -42,9 +42,9 @@ dependencies:
         commit: 'sha1-b313feb250ff414d3aff26525b986f080ee7bd7a'
         owner_id: 4977741
         repo_id: 203667266
-    'subosito/flutter-action@v2.23.0':
-        ref: 'v2.23.0'
-        commit: 'sha1-1a449444c387b1966244ae4d4f8c696479add0b2'
+    'subosito/flutter-action@v2.24.0':
+        ref: 'v2.24.0'
+        commit: 'sha1-65e5822761c45b7f5db6a348c78e39e77e3ff2dc'
         owner_id: 73028
         repo_id: 202116560
         uses:
