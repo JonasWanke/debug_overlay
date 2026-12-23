@@ -36,8 +36,8 @@ class LogsDebugTool(
 
   var _isOldestFirst = true;
 
-  /// The past sessions shown in the menu; `null` until it was first opened.
-  AsyncSnapshot<List<LogSession>>? _sessions;
+  /// The past sessions shown in the menu, loaded when it's opened.
+  var _sessions = const AsyncSnapshot<List<LogSession>>.waiting();
 
   /// The selected past session and its logs; `null` for the current session.
   (LogSession, AsyncSnapshot<List<Log>>)? _session;
@@ -132,17 +132,13 @@ class LogsDebugTool(
   Widget _buildCurrentSession() {
     return ValueListenableBuilder(
       valueListenable: logs.listenable,
-      builder: (context, logs, _) {
-        if (logs.isEmpty) return const _Message('No logs available.');
-
-        final filteredLogs = _filterAndSort(logs);
-        if (filteredLogs.isEmpty) return const _Message('No matching logs.');
-
-        return SliverImplicitlyAnimatedList(
-          itemData: filteredLogs,
+      builder: (context, logs, _) => _buildLogs(
+        logs,
+        (logs) => SliverImplicitlyAnimatedList(
+          itemData: logs,
           itemBuilder: (context, data) => _LogEntryWidget(data),
-        );
-      },
+        ),
+      ),
     );
   }
 
@@ -158,17 +154,27 @@ class LogsDebugTool(
         child: Center(child: CircularProgressIndicator()),
       );
     }
+
+    // Past sessions don't change, so there's nothing to animate. They can also
+    // be a lot larger than the current one.
+    return _buildLogs(
+      logs,
+      (logs) => SliverList.builder(
+        itemCount: logs.length,
+        itemBuilder: (context, index) => _LogEntryWidget(logs[index]),
+      ),
+    );
+  }
+
+  /// Builds a message if there's nothing to show and calls [buildList] with the
+  /// filtered and sorted [logs] otherwise.
+  Widget _buildLogs(List<Log> logs, Widget Function(List<Log>) buildList) {
     if (logs.isEmpty) return const _Message('No logs available.');
 
     final filteredLogs = _filterAndSort(logs);
     if (filteredLogs.isEmpty) return const _Message('No matching logs.');
 
-    // Past sessions don't change, so there's nothing to animate. They can also
-    // be a lot larger than the current one.
-    return SliverList.builder(
-      itemCount: filteredLogs.length,
-      itemBuilder: (context, index) => _LogEntryWidget(filteredLogs[index]),
-    );
+    return buildList(filteredLogs);
   }
 
   List<Log> _filterAndSort(List<Log> logs) {
@@ -181,7 +187,7 @@ class LogsDebugTool(
   Future<void> _loadSessions(LogHistory history) async {
     final loadId = ++_sessionsLoadId;
     // Keep showing the previously loaded sessions while reloading them.
-    if (!(_sessions?.hasData ?? false)) {
+    if (!_sessions.hasData) {
       _sessions = const .waiting();
       notifyListeners();
     }
@@ -195,6 +201,12 @@ class LogsDebugTool(
 
   /// Shows the logs of [session], or of the current session if it's `null`.
   Future<void> _selectSession(LogSession? session) async {
+    // Don't reload the logs that are already shown.
+    if (_session case (final selected, final snapshot)
+        when snapshot.hasData && _isSameSession(session, selected)) {
+      return;
+    }
+
     final loadId = ++_sessionLoadId;
     _session = session == null ? null : (session, const .waiting());
     notifyListeners();
@@ -216,9 +228,7 @@ class LogsDebugTool(
       await export(context);
     } catch (error) {
       if (messenger.mounted) {
-        messenger.showSnackBar(
-          SnackBar(content: Text('Export failed: $error')),
-        );
+        messenger.showSimpleSnackBar('Export failed: $error');
       }
     } finally {
       _isExporting = false;
@@ -249,7 +259,7 @@ class LogsDebugTool(
 class const _SessionSelector({
   /// The displayed past session; `null` for the current one.
   required final LogSession? selected,
-  required final AsyncSnapshot<List<LogSession>>? sessions,
+  required final AsyncSnapshot<List<LogSession>> sessions,
   required final VoidCallback onOpen,
   required final ValueChanged<LogSession?> onSelected,
 
@@ -265,7 +275,6 @@ class const _SessionSelector({
 
   @override
   Widget build(BuildContext context) {
-    final sessions = this.sessions;
     return Material(
       // Logs scroll below this, so it has to be opaque.
       color: context.theme.scaffoldBackgroundColor,
@@ -275,17 +284,17 @@ class const _SessionSelector({
             child: MenuAnchor(
               onOpen: onOpen,
               menuChildren: [
-                _buildItem(null),
+                _buildItem(context, null),
                 const Divider(),
-                if (sessions != null && sessions.hasError)
+                if (sessions.hasError)
                   _buildStatus(
                     Text('Loading sessions failed: ${sessions.error}'),
                   )
-                else if (sessions?.data case final data?)
+                else if (sessions.data case final data?)
                   if (data.isEmpty)
                     _buildStatus(const Text('No past sessions.'))
                   else
-                    for (final session in data) _buildItem(session)
+                    for (final session in data) _buildItem(context, session)
                 else
                   _buildStatus(const CircularProgressIndicator()),
                 if (onExportAll case final export?) ...[
@@ -301,20 +310,17 @@ class const _SessionSelector({
                 ],
               ],
               builder: (context, controller, _) => InkWell(
-                onTap: () =>
-                    controller.isOpen ? controller.close() : controller.open(),
+                onTap: controller.toggle,
                 child: Padding(
                   padding: const .symmetric(horizontal: 16, vertical: 8),
                   child: Row(
                     children: [
                       Expanded(
                         child: Text(
-                          selected == null
-                              ? _currentTitle
-                              : [
-                                  selected!.title,
-                                  ?selected!.subtitle,
-                                ].join(' · '),
+                          switch (selected) {
+                            null => _currentTitle,
+                            final it => [it.title, ?it.subtitle].join(' · '),
+                          },
                           overflow: .ellipsis,
                           style: context.textTheme.titleSmall,
                         ),
@@ -359,14 +365,11 @@ class const _SessionSelector({
     );
   }
 
-  Widget _buildItem(LogSession? session) {
-    // [LogHistory.loadSessions] may return new instances every time, so we
-    // can't compare them directly.
-    final isSelected =
-        session?.title == selected?.title &&
-        session?.subtitle == selected?.subtitle;
+  Widget _buildItem(BuildContext context, LogSession? session) {
     return MenuItemButton(
-      trailingIcon: isSelected ? const Icon(Icons.check) : null,
+      trailingIcon: _isSameSession(session, selected)
+          ? const Icon(Icons.check)
+          : null,
       onPressed: () => onSelected(session),
       child: Column(
         crossAxisAlignment: .start,
@@ -374,10 +377,7 @@ class const _SessionSelector({
         children: [
           Text(session?.title ?? _currentTitle),
           if (session?.subtitle case final subtitle?)
-            Builder(
-              builder: (context) =>
-                  Text(subtitle, style: context.textTheme.bodySmall),
-            ),
+            Text(subtitle, style: context.textTheme.bodySmall),
         ],
       ),
     );
@@ -402,6 +402,13 @@ class const _SessionSelector({
       ..add(ObjectFlagProperty.has('onExportAll', onExportAll));
   }
 }
+
+/// Whether both are the same session, where `null` is the current one.
+///
+/// [LogHistory.loadSessions] may return new instances every time, so we can't
+/// compare them directly.
+bool _isSameSession(LogSession? a, LogSession? b) =>
+    a?.title == b?.title && a?.subtitle == b?.subtitle;
 
 class const _Message(final String text) extends StatelessWidget {
   @override
