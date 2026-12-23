@@ -6,6 +6,7 @@ import 'package:data_size/data_size.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 
 /// A dialog that shows the contents of [file] as text, an image, or a hex dump.
 class const FilePreviewDialog({super.key, required final File file})
@@ -68,6 +69,10 @@ class _FilePreviewDialogState extends State<FilePreviewDialog> {
                 onPressed: () => _copy(preview!.text!),
                 child: const Text('Copy contents'),
               ),
+            TextButton(
+              onPressed: () => shareFile(context, widget.file),
+              child: const Text('Share'),
+            ),
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
               child: const Text('Close'),
@@ -204,3 +209,15 @@ class const _Preview({
 
 String _name(String path) =>
     path.substring(path.lastIndexOf(Platform.pathSeparator) + 1);
+
+/// Opens the platform's share sheet for [file].
+Future<void> shareFile(BuildContext context, File file) {
+  // Required by iPadOS to anchor the share popover.
+  final box = context.findRenderObject();
+  final origin = box is RenderBox && box.hasSize
+      ? box.localToGlobal(Offset.zero) & box.size
+      : null;
+  return SharePlus.instance.share(
+    ShareParams(files: [XFile(file.path)], sharePositionOrigin: origin),
+  );
+}

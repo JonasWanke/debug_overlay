@@ -348,6 +348,11 @@ class const _EntryTile({
             value: () => Clipboard.setData(ClipboardData(text: entity.path)),
             child: const Text('Copy path'),
           ),
+          if (entity is File)
+            PopupMenuItem(
+              value: () => shareFile(context, entity),
+              child: const Text('Share'),
+            ),
           PopupMenuItem(value: onDelete, child: const Text('Delete')),
         ],
       ),
