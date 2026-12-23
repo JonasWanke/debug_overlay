@@ -12,10 +12,14 @@ import '../../debug_tool.dart';
 import '../../debug_tool_action.dart';
 import '../../utils/level_selector.dart';
 import 'data.dart';
+import 'history.dart';
 
 /// A [DebugTool] that lists the logs of a [LogCollection].
 class LogsDebugTool(
   final LogCollection logs, {
+
+  /// The logs of earlier sessions; if `null`, only [logs] are shown.
+  final LogHistory? history,
 
   /// The minimum level of the logs that are shown initially.
   DiagnosticLevel initialMinLevel = .debug,
@@ -27,11 +31,27 @@ class LogsDebugTool(
 
   var _isOldestFirst = true;
 
+  /// The past sessions shown in the menu; `null` until it was first opened.
+  AsyncSnapshot<List<LogSession>>? _sessions;
+
+  /// The selected past session and its logs; `null` for the current session.
+  (LogSession, AsyncSnapshot<List<Log>>)? _session;
+
+  // These identify the latest loads so that outdated results are ignored.
+  var _sessionsLoadId = 0;
+  var _sessionLoadId = 0;
+
   @override
   bool get isSearchable => true;
 
   @override
   List<DebugToolAction> buildActions(BuildContext context) {
+    // `null` while the selected past session isn't loaded.
+    final shownLogs = switch (_session) {
+      (_, final snapshot) => snapshot.data,
+      null => logs.logs,
+    };
+
     // The most important actions come first.
     return [
       diagnosticLevelChoice(
@@ -52,64 +72,126 @@ class LogsDebugTool(
       DebugToolButton(
         icon: Icons.copy_outlined,
         label: 'Copy logs',
-        onPressed: () => _copyLogsToClipboard(context, logs.logs),
+        onPressed: shownLogs == null
+            ? null
+            : () => _copyLogsToClipboard(context, shownLogs),
       ),
-      DebugToolButton(
-        icon: Icons.delete_outlined,
-        label: 'Clear logs',
-        onPressed: logs.clear,
-      ),
+      if (_session == null)
+        DebugToolButton(
+          icon: Icons.delete_outlined,
+          label: 'Clear logs',
+          onPressed: logs.clear,
+        ),
     ];
   }
 
   @override
   Widget buildSliver(BuildContext context) {
+    final history = this.history;
+    if (history == null) return _buildCurrentSession();
+
+    return SliverMainAxisGroup(
+      slivers: [
+        PinnedHeaderSliver(
+          child: _SessionSelector(
+            selected: _session?.$1,
+            sessions: _sessions,
+            onOpen: () => unawaited(_loadSessions(history)),
+            onSelected: _selectSession,
+          ),
+        ),
+        if (_session case (_, final snapshot))
+          _buildPastSession(snapshot)
+        else
+          _buildCurrentSession(),
+      ],
+    );
+  }
+
+  Widget _buildCurrentSession() {
     return ValueListenableBuilder(
       valueListenable: logs.listenable,
       builder: (context, logs, _) {
-        if (logs.isEmpty) {
-          return SliverToBoxAdapter(
-            child: Center(
-              child: Text(
-                'No logs available.',
-                style: context.textTheme.bodySmall!.copyWith(
-                  color: context
-                      .theme
-                      .scaffoldBackgroundColor
-                      .mediumEmphasisOnColor,
-                ),
-              ),
-            ),
-          );
-        }
+        if (logs.isEmpty) return const _Message('No logs available.');
 
-        var filteredLogs = logs
-            .where((it) => it.level.index >= _minLevel.index && _matches(it))
-            .toList();
-        if (filteredLogs.isEmpty) {
-          return SliverToBoxAdapter(
-            child: Center(
-              child: Text(
-                'No matching logs.',
-                style: context.textTheme.bodySmall!.copyWith(
-                  color: context
-                      .theme
-                      .scaffoldBackgroundColor
-                      .mediumEmphasisOnColor,
-                ),
-              ),
-            ),
-          );
-        }
-        if (!_isOldestFirst) {
-          filteredLogs = filteredLogs.reversed.toList();
-        }
+        final filteredLogs = _filterAndSort(logs);
+        if (filteredLogs.isEmpty) return const _Message('No matching logs.');
+
         return SliverImplicitlyAnimatedList(
           itemData: filteredLogs,
           itemBuilder: (context, data) => _LogEntryWidget(data),
         );
       },
     );
+  }
+
+  Widget _buildPastSession(AsyncSnapshot<List<Log>> snapshot) {
+    if (snapshot.hasError) {
+      return _Message(
+        'Loading logs failed: ${snapshot.error}\n${snapshot.stackTrace}',
+      );
+    }
+    final logs = snapshot.data;
+    if (logs == null) {
+      return const SliverToBoxAdapter(
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (logs.isEmpty) return const _Message('No logs available.');
+
+    final filteredLogs = _filterAndSort(logs);
+    if (filteredLogs.isEmpty) return const _Message('No matching logs.');
+
+    // Past sessions don't change, so there's nothing to animate. They can also
+    // be a lot larger than the current one.
+    return SliverList.builder(
+      itemCount: filteredLogs.length,
+      itemBuilder: (context, index) => _LogEntryWidget(filteredLogs[index]),
+    );
+  }
+
+  List<Log> _filterAndSort(List<Log> logs) {
+    final filteredLogs = logs
+        .where((it) => it.level.index >= _minLevel.index && _matches(it))
+        .toList();
+    return _isOldestFirst ? filteredLogs : filteredLogs.reversed.toList();
+  }
+
+  Future<void> _loadSessions(LogHistory history) async {
+    final loadId = ++_sessionsLoadId;
+    // Keep showing the previously loaded sessions while reloading them.
+    if (!(_sessions?.hasData ?? false)) {
+      _sessions = const .waiting();
+      notifyListeners();
+    }
+
+    final snapshot = await _load(history.loadSessions);
+    if (loadId != _sessionsLoadId) return;
+
+    _sessions = snapshot;
+    notifyListeners();
+  }
+
+  /// Shows the logs of [session], or of the current session if it's `null`.
+  Future<void> _selectSession(LogSession? session) async {
+    final loadId = ++_sessionLoadId;
+    _session = session == null ? null : (session, const .waiting());
+    notifyListeners();
+    if (session == null) return;
+
+    final snapshot = await _load(session.loadLogs);
+    if (loadId != _sessionLoadId) return;
+
+    _session = (session, snapshot);
+    notifyListeners();
+  }
+
+  Future<AsyncSnapshot<T>> _load<T>(AsyncValueGetter<T> load) async {
+    try {
+      return .withData(.done, await load());
+    } catch (error, stackTrace) {
+      return .withError(.done, error, stackTrace);
+    }
   }
 
   bool _matches(Log log) {
@@ -120,6 +202,124 @@ class LogsDebugTool(
       if (log.error != null) _stringify(log.error as Object),
       if (log.stackTrace != null) '${log.stackTrace}',
     ]);
+  }
+}
+
+/// A button showing the displayed session, which opens a menu to switch it.
+class const _SessionSelector({
+  /// The displayed past session; `null` for the current one.
+  required final LogSession? selected,
+  required final AsyncSnapshot<List<LogSession>>? sessions,
+  required final VoidCallback onOpen,
+  required final ValueChanged<LogSession?> onSelected,
+}) extends StatelessWidget {
+  static const _currentTitle = 'Current session';
+
+  @override
+  Widget build(BuildContext context) {
+    final sessions = this.sessions;
+    return Material(
+      // Logs scroll below this, so it has to be opaque.
+      color: context.theme.scaffoldBackgroundColor,
+      child: MenuAnchor(
+        onOpen: onOpen,
+        menuChildren: [
+          _buildItem(null),
+          const Divider(),
+          if (sessions != null && sessions.hasError)
+            _buildStatus(Text('Loading sessions failed: ${sessions.error}'))
+          else if (sessions?.data case final data?)
+            if (data.isEmpty)
+              _buildStatus(const Text('No past sessions.'))
+            else
+              for (final session in data) _buildItem(session)
+          else
+            _buildStatus(const CircularProgressIndicator()),
+        ],
+        builder: (context, controller, _) => InkWell(
+          onTap: () =>
+              controller.isOpen ? controller.close() : controller.open(),
+          child: Padding(
+            padding: const .symmetric(horizontal: 16, vertical: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    selected == null
+                        ? _currentTitle
+                        : [selected!.title, ?selected!.subtitle].join(' · '),
+                    overflow: .ellipsis,
+                    style: context.textTheme.titleSmall,
+                  ),
+                ),
+                const Icon(Icons.arrow_drop_down),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildItem(LogSession? session) {
+    // [LogHistory.loadSessions] may return new instances every time, so we
+    // can't compare them directly.
+    final isSelected =
+        session?.title == selected?.title &&
+        session?.subtitle == selected?.subtitle;
+    return MenuItemButton(
+      trailingIcon: isSelected ? const Icon(Icons.check) : null,
+      onPressed: () => onSelected(session),
+      child: Column(
+        crossAxisAlignment: .start,
+        mainAxisSize: .min,
+        children: [
+          Text(session?.title ?? _currentTitle),
+          if (session?.subtitle case final subtitle?)
+            Builder(
+              builder: (context) =>
+                  Text(subtitle, style: context.textTheme.bodySmall),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatus(Widget child) => Padding(
+    padding: const .all(12),
+    child: Center(child: child),
+  );
+
+  @override
+  void debugFillProperties(DiagnosticPropertiesBuilder properties) {
+    super.debugFillProperties(properties);
+    properties
+      ..add(DiagnosticsProperty('selected', selected))
+      ..add(DiagnosticsProperty('sessions', sessions))
+      ..add(ObjectFlagProperty.has('onOpen', onOpen))
+      ..add(ObjectFlagProperty.has('onSelected', onSelected));
+  }
+}
+
+class const _Message(final String text) extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    return SliverToBoxAdapter(
+      child: Center(
+        child: Text(
+          text,
+          style: context.textTheme.bodySmall!.copyWith(
+            color: context.theme.scaffoldBackgroundColor.mediumEmphasisOnColor,
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void debugFillProperties(DiagnosticPropertiesBuilder properties) {
+    super.debugFillProperties(properties);
+    properties.add(StringProperty('text', text));
   }
 }
 

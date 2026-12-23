@@ -41,7 +41,7 @@ void main() {
         supportedLocales: supportedLocales,
       ),
     );
-    DebugOverlay.appendTool(LogsDebugTool(logs));
+    DebugOverlay.appendTool(LogsDebugTool(logs, history: _logHistory));
     DebugOverlay.appendTool(NetworkDebugTool(networkRequests));
     DebugOverlay.appendTool(SharedPreferencesDebugTool());
     DebugOverlay.appendTool(FileBrowserDebugTool());
@@ -50,6 +50,48 @@ void main() {
   }
 
   runApp(const MyApp());
+}
+
+/// Fake past sessions; a real app would read them from, e.g., log files.
+final _logHistory = LogHistory(
+  loadSessions: () async {
+    // Simulate reading from disk to show the loading indicator.
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+
+    final now = DateTime.now();
+    return [
+      _fakeSession(now.subtract(const Duration(hours: 2)), logCount: 20),
+      _fakeSession(now.subtract(const Duration(days: 1)), logCount: 2000),
+      _fakeSession(now.subtract(const Duration(days: 2)), logCount: 0),
+      LogSession(
+        title: 'Corrupted session',
+        subtitle: 'Fails to load',
+        loadLogs: () async => throw const FormatException('Invalid JSON'),
+      ),
+    ];
+  },
+);
+
+LogSession _fakeSession(DateTime start, {required int logCount}) {
+  return LogSession(
+    title: start.toString().split('.').first,
+    subtitle: '$logCount logs',
+    loadLogs: () async {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+
+      return List.generate(logCount, (index) {
+        final isError = index % 10 == 9;
+        return Log(
+          level: isError
+              ? .error
+              : const <DiagnosticLevel>[.debug, .info, .warning][index % 3],
+          timestamp: start.add(Duration(seconds: index)),
+          message: 'Past log entry #${index + 1}',
+          error: isError ? {'code': index, 'reason': 'Fake error'} : null,
+        );
+      });
+    },
+  );
 }
 
 class const MyApp({super.key}) extends StatelessWidget {

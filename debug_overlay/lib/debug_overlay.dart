@@ -4,6 +4,7 @@ export 'src/debug_tool.dart';
 export 'src/debug_tool_action.dart' hide DebugToolChoiceEntry;
 export 'src/diagnostics_based_debug_tool.dart';
 export 'src/helpers/logs/data.dart';
+export 'src/helpers/logs/history.dart';
 export 'src/helpers/logs/tool.dart';
 export 'src/helpers/media_override.dart';
 export 'src/helpers/media_query.dart';
