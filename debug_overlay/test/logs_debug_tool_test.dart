@@ -19,6 +19,15 @@ void main() {
     );
   }
 
+  void press(WidgetTester tester, DebugTool tool, String label) {
+    final context = tester.element(find.byType(CustomScrollView));
+    tool
+        .buildActions(context)
+        .whereType<DebugToolButton>()
+        .singleWhere((it) => it.label == label)
+        .onPressed!();
+  }
+
   Future<void> openMenu(WidgetTester tester, String selected) async {
     await tester.tap(find.text(selected));
     // The loading indicator never settles.
@@ -124,6 +133,115 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('Old log'), findsOneWidget);
+    });
+
+    testWidgets('exports the selected session and all sessions', (
+      tester,
+    ) async {
+      final exported = <String>[];
+      final tool = LogsDebugTool(
+        LogCollection(),
+        history: LogHistory(
+          loadSessions: () async => [
+            LogSession(
+              title: 'Yesterday',
+              loadLogs: () async => [],
+              onExport: (context) async => exported.add('session'),
+            ),
+          ],
+          onExportAll: (context) async {
+            expect(context.mounted, isTrue);
+            exported.add('all');
+          },
+        ),
+      );
+      await pumpTool(tester, tool);
+      expect(find.byTooltip('Export session'), findsNothing);
+
+      await openMenu(tester, 'Current session');
+      await tester.tap(find.text('Export all'));
+      await tester.pumpAndSettle();
+
+      await openMenu(tester, 'Current session');
+      await tester.tap(find.text('Yesterday'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Export session'));
+      await tester.pumpAndSettle();
+
+      expect(exported, ['all', 'session']);
+    });
+
+    testWidgets('shows export errors', (tester) async {
+      final tool = LogsDebugTool(
+        LogCollection(),
+        history: LogHistory(
+          loadSessions: () async => [],
+          onExportAll: (context) async => throw StateError('Broken'),
+        ),
+      );
+      await pumpTool(tester, tool);
+
+      await openMenu(tester, 'Current session');
+      await tester.tap(find.text('Export all'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Export failed'), findsOneWidget);
+    });
+  });
+
+  group('LogsDebugTool.onExport', () {
+    testWidgets('is a header action without a history', (tester) async {
+      var exportCount = 0;
+      final tool = LogsDebugTool(
+        LogCollection(),
+        onExport: (context) async => exportCount++,
+      );
+      await pumpTool(tester, tool);
+
+      press(tester, tool, 'Export session');
+      await tester.pumpAndSettle();
+
+      expect(exportCount, 1);
+    });
+
+    testWidgets('is next to the session picker with a history', (tester) async {
+      var exportCount = 0;
+      final tool = LogsDebugTool(
+        LogCollection(),
+        history: LogHistory(loadSessions: () async => []),
+        onExport: (context) async => exportCount++,
+      );
+      await pumpTool(tester, tool);
+
+      await tester.tap(find.byTooltip('Export session'));
+      await tester.pumpAndSettle();
+
+      expect(exportCount, 1);
+    });
+
+    testWidgets('does not move the picker while exporting', (tester) async {
+      final completer = Completer<void>();
+      final tool = LogsDebugTool(
+        LogCollection(),
+        history: LogHistory(
+          loadSessions: () async => [],
+          onExportAll: (context) => completer.future,
+        ),
+      );
+      await pumpTool(tester, tool);
+      Rect arrow() => tester.getRect(find.byIcon(Icons.arrow_drop_down));
+      final before = arrow();
+
+      await openMenu(tester, 'Current session');
+      await tester.tap(find.text('Export all'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(arrow(), before);
+
+      completer.complete();
+      await tester.pumpAndSettle();
     });
   });
 }

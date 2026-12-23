@@ -41,7 +41,13 @@ void main() {
         supportedLocales: supportedLocales,
       ),
     );
-    DebugOverlay.appendTool(LogsDebugTool(logs, history: _logHistory));
+    DebugOverlay.appendTool(
+      LogsDebugTool(
+        logs,
+        history: _logHistory,
+        onExport: (context) => _fakeExport(context, 'current session'),
+      ),
+    );
     DebugOverlay.appendTool(NetworkDebugTool(networkRequests));
     DebugOverlay.appendTool(SharedPreferencesDebugTool());
     DebugOverlay.appendTool(FileBrowserDebugTool());
@@ -67,15 +73,26 @@ final _logHistory = LogHistory(
         title: 'Corrupted session',
         subtitle: 'Fails to load',
         loadLogs: () async => throw const FormatException('Invalid JSON'),
+        onExport: (context) async =>
+            throw const FormatException('Invalid JSON'),
       ),
     ];
   },
+  onExportAll: (context) => _fakeExport(context, 'all sessions'),
 );
+
+/// A real app would, e.g., share the log files.
+Future<void> _fakeExport(BuildContext context, String name) async {
+  final messenger = ScaffoldMessenger.of(context);
+  await Future<void>.delayed(const Duration(seconds: 1));
+  messenger.showSnackBar(SnackBar(content: Text('Exported $name')));
+}
 
 LogSession _fakeSession(DateTime start, {required int logCount}) {
   return LogSession(
     title: start.toString().split('.').first,
     subtitle: '$logCount logs',
+    onExport: (context) => _fakeExport(context, 'session from $start'),
     loadLogs: () async {
       await Future<void>.delayed(const Duration(milliseconds: 500));
 

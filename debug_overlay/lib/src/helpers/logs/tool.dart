@@ -21,6 +21,11 @@ class LogsDebugTool(
   /// The logs of earlier sessions; if `null`, only [logs] are shown.
   final LogHistory? history,
 
+  /// Exports the logs of the current session; if `null`, this isn't offered.
+  ///
+  /// Past sessions are exported via [LogSession.onExport] instead.
+  final LogExportCallback? onExport,
+
   /// The minimum level of the logs that are shown initially.
   DiagnosticLevel initialMinLevel = .debug,
 }) extends DebugTool {
@@ -40,6 +45,8 @@ class LogsDebugTool(
   // These identify the latest loads so that outdated results are ignored.
   var _sessionsLoadId = 0;
   var _sessionLoadId = 0;
+
+  var _isExporting = false;
 
   @override
   bool get isSearchable => true;
@@ -76,6 +83,13 @@ class LogsDebugTool(
             ? null
             : () => _copyLogsToClipboard(context, shownLogs),
       ),
+      // With a history, this button is next to the session picker.
+      if (onExport case final export? when history == null)
+        DebugToolButton(
+          icon: Icons.file_upload_outlined,
+          label: 'Export session',
+          onPressed: _isExporting ? null : () => _export(context, export),
+        ),
       if (_session == null)
         DebugToolButton(
           icon: Icons.delete_outlined,
@@ -98,6 +112,13 @@ class LogsDebugTool(
             sessions: _sessions,
             onOpen: () => unawaited(_loadSessions(history)),
             onSelected: _selectSession,
+            isExporting: _isExporting,
+            selectedExport: switch (_session) {
+              (final session, _) => session.onExport,
+              null => onExport,
+            },
+            onExport: _export,
+            onExportAll: history.onExportAll,
           ),
         ),
         if (_session case (_, final snapshot))
@@ -186,6 +207,25 @@ class LogsDebugTool(
     notifyListeners();
   }
 
+  Future<void> _export(BuildContext context, LogExportCallback export) async {
+    final messenger = context.scaffoldMessenger;
+    _isExporting = true;
+    notifyListeners();
+
+    try {
+      await export(context);
+    } catch (error) {
+      if (messenger.mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Export failed: $error')),
+        );
+      }
+    } finally {
+      _isExporting = false;
+      notifyListeners();
+    }
+  }
+
   Future<AsyncSnapshot<T>> _load<T>(AsyncValueGetter<T> load) async {
     try {
       return .withData(.done, await load());
@@ -212,6 +252,14 @@ class const _SessionSelector({
   required final AsyncSnapshot<List<LogSession>>? sessions,
   required final VoidCallback onOpen,
   required final ValueChanged<LogSession?> onSelected,
+
+  /// Whether an export is running, which blocks starting another one.
+  required final bool isExporting,
+
+  /// Exports the displayed session.
+  required final LogExportCallback? selectedExport,
+  required final void Function(BuildContext, LogExportCallback) onExport,
+  required final LogExportCallback? onExportAll,
 }) extends StatelessWidget {
   static const _currentTitle = 'Current session';
 
@@ -221,42 +269,92 @@ class const _SessionSelector({
     return Material(
       // Logs scroll below this, so it has to be opaque.
       color: context.theme.scaffoldBackgroundColor,
-      child: MenuAnchor(
-        onOpen: onOpen,
-        menuChildren: [
-          _buildItem(null),
-          const Divider(),
-          if (sessions != null && sessions.hasError)
-            _buildStatus(Text('Loading sessions failed: ${sessions.error}'))
-          else if (sessions?.data case final data?)
-            if (data.isEmpty)
-              _buildStatus(const Text('No past sessions.'))
-            else
-              for (final session in data) _buildItem(session)
-          else
-            _buildStatus(const CircularProgressIndicator()),
-        ],
-        builder: (context, controller, _) => InkWell(
-          onTap: () =>
-              controller.isOpen ? controller.close() : controller.open(),
-          child: Padding(
-            padding: const .symmetric(horizontal: 16, vertical: 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    selected == null
-                        ? _currentTitle
-                        : [selected!.title, ?selected!.subtitle].join(' · '),
-                    overflow: .ellipsis,
-                    style: context.textTheme.titleSmall,
+      child: Row(
+        children: [
+          Expanded(
+            child: MenuAnchor(
+              onOpen: onOpen,
+              menuChildren: [
+                _buildItem(null),
+                const Divider(),
+                if (sessions != null && sessions.hasError)
+                  _buildStatus(
+                    Text('Loading sessions failed: ${sessions.error}'),
+                  )
+                else if (sessions?.data case final data?)
+                  if (data.isEmpty)
+                    _buildStatus(const Text('No past sessions.'))
+                  else
+                    for (final session in data) _buildItem(session)
+                else
+                  _buildStatus(const CircularProgressIndicator()),
+                if (onExportAll case final export?) ...[
+                  const Divider(),
+                  MenuItemButton(
+                    leadingIcon: const Icon(Icons.file_upload_outlined),
+                    // Not the item's context, which is removed with the menu.
+                    onPressed: isExporting
+                        ? null
+                        : () => onExport(context, export),
+                    child: const Text('Export all'),
+                  ),
+                ],
+              ],
+              builder: (context, controller, _) => InkWell(
+                onTap: () =>
+                    controller.isOpen ? controller.close() : controller.open(),
+                child: Padding(
+                  padding: const .symmetric(horizontal: 16, vertical: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          selected == null
+                              ? _currentTitle
+                              : [
+                                  selected!.title,
+                                  ?selected!.subtitle,
+                                ].join(' · '),
+                          overflow: .ellipsis,
+                          style: context.textTheme.titleSmall,
+                        ),
+                      ),
+                      const Icon(Icons.arrow_drop_down),
+                    ],
                   ),
                 ),
-                const Icon(Icons.arrow_drop_down),
-              ],
+              ),
             ),
           ),
-        ),
+          _buildExportButton(context),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExportButton(BuildContext context) {
+    final export = selectedExport;
+    // The space is always reserved, so that the picker doesn't move when the
+    // button appears.
+    return Visibility.maintain(
+      visible: isExporting || export != null,
+      child: IconButton(
+        // The progress indicator has the size of an icon, so that the button
+        // keeps its size.
+        icon: isExporting
+            ? const SizedBox.square(
+                dimension: 24,
+                child: Padding(
+                  padding: .all(4),
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              )
+            : const Icon(Icons.file_upload_outlined),
+        tooltip: export == null ? null : 'Export session',
+        // Not the button's context, so that all exports get the same one.
+        onPressed: isExporting || export == null
+            ? null
+            : () => onExport(context, export),
       ),
     );
   }
@@ -297,7 +395,11 @@ class const _SessionSelector({
       ..add(DiagnosticsProperty('selected', selected))
       ..add(DiagnosticsProperty('sessions', sessions))
       ..add(ObjectFlagProperty.has('onOpen', onOpen))
-      ..add(ObjectFlagProperty.has('onSelected', onSelected));
+      ..add(ObjectFlagProperty.has('onSelected', onSelected))
+      ..add(FlagProperty('isExporting', value: isExporting))
+      ..add(ObjectFlagProperty.has('selectedExport', selectedExport))
+      ..add(ObjectFlagProperty.has('onExport', onExport))
+      ..add(ObjectFlagProperty.has('onExportAll', onExportAll));
   }
 }
 
