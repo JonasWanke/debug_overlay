@@ -1,6 +1,6 @@
 name: debug_overlay_file_browser
 description: Browse the app's private storage directories in debug_overlay.
-version: 1.0.0
+version: 1.1.0
 repository: https://github.com/JonasWanke/debug_overlay/tree/main/debug_overlay_file_browser
 resolution: workspace
 screenshots:

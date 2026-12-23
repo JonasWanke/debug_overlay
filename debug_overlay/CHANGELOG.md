@@ -16,6 +16,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### 📦 Build & CI
 -->
 
+## 3.1.0 · 2026-12-23
+
+### 🎉 New Features
+
+- View the logs of past sessions via `LogsDebugTool.history` ([`dff600d`](https://github.com/JonasWanke/debug_overlay/commit/dff600d630439ad73fbd93fe73db24bdcfc23b84))
+- Export the logs of current and past sessions via `LogsDebugTool.onExport`, `LogSession.onExport`, and `LogHistory.onExportAll` ([`edf071c`](https://github.com/JonasWanke/debug_overlay/commit/edf071ce082c365eba10c2813576c0edf50fda76))
+
 ## 3.0.1 · 2026-11-17
 
 ### 📜 Documentation updates
